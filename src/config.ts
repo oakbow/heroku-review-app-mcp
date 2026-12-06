@@ -35,7 +35,14 @@ const configSchema = z.object({
 });
 
 export type TaskConfig = z.infer<typeof taskSchema>;
-export type Config = z.infer<typeof configSchema> & { baseDir: string };
+export type ParsedConfig = z.infer<typeof configSchema>;
+export type Config = ParsedConfig & { baseDir: string; fileName: string };
+
+export function parseConfig(raw: unknown): ParsedConfig {
+  const parsed = configSchema.safeParse(raw);
+  if (!parsed.success) throw new Error(z.prettifyError(parsed.error));
+  return parsed.data;
+}
 
 export function loadConfig(file: string): Config {
   const abs = path.resolve(file);
@@ -45,9 +52,11 @@ export function loadConfig(file: string): Config {
   } catch (e) {
     throw new Error(`cannot read config ${abs}: ${(e as Error).message}`);
   }
-  const parsed = configSchema.safeParse(raw);
-  if (!parsed.success) throw new Error(`invalid config ${abs}: ${z.prettifyError(parsed.error)}`);
-  return { ...parsed.data, baseDir: path.dirname(abs) };
+  try {
+    return { ...parseConfig(raw), baseDir: path.dirname(abs), fileName: path.basename(abs) };
+  } catch (e) {
+    throw new Error(`invalid config ${abs}: ${(e as Error).message}`);
+  }
 }
 
 /**

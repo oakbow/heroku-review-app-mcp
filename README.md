@@ -12,6 +12,7 @@ The official Heroku MCP server can reach every app your account can, including p
 | `get_review_app` | Status of one review app (poll after creating) |
 | `get_logs` | Recent log lines |
 | `run_task` | Run a task you defined in the config on a one-off dyno |
+| `run_modified_task` | Run a task whose definition or script differs from the default branch (only with `repo`) |
 | `run_command` | Run an arbitrary command on a one-off dyno (off by default) |
 | `create_review_app` | Create a review app for a PR or a default-branch commit |
 | `destroy_review_app` | Delete a review app (its `pr-predestroy` script runs) |
@@ -26,7 +27,7 @@ Apps are addressed by `pr` (number) or `app` (name).
 - After the check, the server uses the id returned by the API, not the text the caller passed.
 - Commands run through the Platform API by app id, and task parameters travel as environment variables in a JSON body. Nothing the caller supplies passes through a local shell.
 
-"Review app only" is not the same as "isolated". A review app's dynos hold whatever config vars your pipeline gives review apps, and those are often real credentials for shared services. That is why `run_command` is opt-in, and why you may still want your client to ask before `run_command`, `create_review_app` and `destroy_review_app`.
+"Review app only" is not the same as "isolated". A review app's dynos hold whatever config vars your pipeline gives review apps, and those are often real credentials for shared services. That is why `run_command` is opt-in, and why you may still want your client to ask before `run_command`, `run_modified_task`, `create_review_app` and `destroy_review_app`.
 
 ## Setup
 
@@ -35,7 +36,7 @@ Requires Node.js 20 or later.
 Credentials:
 
 - Heroku: `HEROKU_API_KEY`, or a logged-in Heroku CLI (`heroku auth:token` is used).
-- GitHub (only for `create_review_app`): `GITHUB_TOKEN` / `GH_TOKEN`, or a logged-in GitHub CLI.
+- GitHub (when `repo` is set: for `create_review_app` and for checking tasks against the default branch): `GITHUB_TOKEN` / `GH_TOKEN`, or a logged-in GitHub CLI.
 
 Register it with your MCP client, pointing at a config file in your project:
 
@@ -44,7 +45,7 @@ Register it with your MCP client, pointing at a config file in your project:
   "mcpServers": {
     "heroku-review-app": {
       "command": "npx",
-      "args": ["-y", "github:oakbow/heroku-review-app-mcp", "--config", ".heroku-review-app-mcp.json"]
+      "args": ["-y", "github:oakbow/heroku-review-app-mcp#v0.2.0", "--config", ".heroku-review-app-mcp.json"]
     }
   }
 }
@@ -79,10 +80,12 @@ The config path can also come from `HEROKU_REVIEW_APP_MCP_CONFIG`; the default i
 }
 ```
 
+The same config with its script file is in [`examples/rails`](examples/rails).
+
 | Key | Meaning |
 |-----|---------|
 | `pipeline` | Pipeline name or id. Required. |
-| `repo` | `owner/name` of the connected GitHub repository. Needed for `create_review_app`; without it the tool is not offered. |
+| `repo` | `owner/name` of the connected GitHub repository. Needed for `create_review_app` and for task review (below); without it neither is available. |
 | `allowRunCommand` | Offer `run_command`. Default `false`. |
 | `tasks` | Named commands for `run_task`. |
 
@@ -98,6 +101,16 @@ Task fields:
 | `timeoutSeconds` | Default 600. The dyno is stopped when it elapses. |
 
 Tasks are how you add project-specific steps, such as preparing test data or opening a session for a test user, without teaching the server anything about your app.
+
+### Reviewed and modified tasks
+
+The config file and the script files sit in the working tree, where the agent can edit them. If `run_task` ran whatever is there, allowing it without a prompt would allow arbitrary code on the dyno.
+
+With `repo` set, `run_task` therefore runs a task only if its definition and its script file are identical to the copies on the repository's default branch, read from GitHub at the time of the call. Anything else — an edited script, a changed command or parameter pattern, a task that exists only on a feature branch — is refused, and `run_modified_task` runs it from the working tree instead. Allow `run_task` and keep `run_modified_task` on ask: reviewed tasks run unattended, and the operator sees every run of an unreviewed one.
+
+If GitHub cannot be queried, `run_task` fails; it never falls back to the working tree. The config file must be inside the git checkout of `repo`.
+
+Without `repo`, `run_task` runs the working-tree version unchecked and `run_modified_task` is not offered. Treat `run_task` like `run_command` in that setup.
 
 ## Creating review apps
 

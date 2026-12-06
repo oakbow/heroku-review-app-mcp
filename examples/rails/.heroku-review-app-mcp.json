@@ -1,0 +1,21 @@
+{
+  "pipeline": "my-pipeline",
+  "repo": "my-org/my-app",
+  "tasks": {
+    "seed_demo_data": {
+      "description": "Load the demo data set.",
+      "command": "bin/rails demo:seed",
+      "timeoutSeconds": 900
+    },
+    "promote_user": {
+      "description": "Give a seeded user a role.",
+      "command": "bin/rails runner 'eval(ENV.fetch(\"TASK_SCRIPT\"))'",
+      "scriptFile": "review-app-tasks/promote_user.rb",
+      "params": {
+        "email": { "description": "user email", "pattern": "^[a-z0-9._+-]+@[a-z0-9.-]+$" },
+        "role": { "pattern": "^(admin|editor|viewer)$" }
+      },
+      "resultPrefix": "RESULT="
+    }
+  }
+}

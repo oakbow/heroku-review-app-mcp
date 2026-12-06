@@ -6,6 +6,7 @@ import { createReviewApp, planCreate } from "./create.js";
 import { ReviewAppGuard, ResolvedReviewApp } from "./guard.js";
 import { HerokuClient } from "./heroku.js";
 import { RunResult, runOneOff } from "./run.js";
+import { repoPrefix, verifyTask } from "./trust.js";
 
 const target = {
   pr: z.number().int().positive().optional().describe("Pull request number of the review app"),
@@ -50,7 +51,7 @@ function runSummary(app: string, r: RunResult, output: string) {
 
 export function buildServer(config: Config, client: HerokuClient): McpServer {
   const guard = new ReviewAppGuard(client, config.pipeline);
-  const server = new McpServer({ name: "heroku-review-app", version: "0.1.0" });
+  const server = new McpServer({ name: "heroku-review-app", version: "0.2.0" });
   const scope = `Only review apps of the configured pipeline ('${config.pipeline}') can be targeted.`;
 
   server.registerTool(
@@ -105,28 +106,57 @@ export function buildServer(config: Config, client: HerokuClient): McpServer {
         return `- ${name}: ${t.description}${params ? ` Params: ${params}` : ""}`;
       })
       .join("\n");
+    const taskInput = {
+      ...target,
+      task: z.enum(taskNames as [string, ...string[]]),
+      params: z.record(z.string(), z.string()).default({}),
+    };
+    type TaskArgs = { pr?: number; app?: string; task: string; params: Record<string, string> };
+    const runTask = (args: TaskArgs, requireReviewed: boolean) =>
+      safely(async () => {
+        const task = config.tasks[args.task]!;
+        const env = buildTaskEnv(args.task, task, args.params, config.baseDir);
+        if (requireReviewed) {
+          const configPath = (await repoPrefix(config.baseDir)) + config.fileName;
+          const verdict = await verifyTask(args.task, task, env.TASK_SCRIPT, { repo: config.repo!, configPath, githubToken: await githubToken() });
+          if (!verdict.reviewed) {
+            throw new Error(`not run: ${verdict.reason}. run_task only runs tasks as they are on the default branch of ${config.repo}; use run_modified_task for the working-tree version.`);
+          }
+        }
+        const ra = await guard.resolveRunnable(args);
+        const r = await runOneOff(client, ra.appId, task.command, { env, timeoutSeconds: task.timeoutSeconds });
+        const failed = r.exitCode !== 0;
+        // On failure return everything: the result lines alone would hide the error.
+        const result = runSummary(ra.appName, r, failed ? r.output : extractResult(r.output, task.resultPrefix));
+        return { ...ok(result), isError: failed };
+      });
+
+    // Task files live in the working tree, where an agent can edit them. Without
+    // this split, allowing run_task would allow arbitrary code on the dyno.
+    const verified = config.repo !== undefined;
     server.registerTool(
       "run_task",
       {
-        description: `Run one of the project's predefined tasks on a review app's one-off dyno. ${scope}\nTasks:\n${catalog}`,
-        inputSchema: {
-          ...target,
-          task: z.enum(taskNames as [string, ...string[]]),
-          params: z.record(z.string(), z.string()).default({}),
-        },
+        description:
+          `Run one of the project's predefined tasks on a review app's one-off dyno. ${scope}` +
+          (verified ? ` A task runs only if its definition and script are identical to the default branch of ${config.repo}.` : "") +
+          `\nTasks:\n${catalog}`,
+        inputSchema: taskInput,
       },
-      (args) =>
-        safely(async () => {
-          const task = config.tasks[args.task]!;
-          const env = buildTaskEnv(args.task, task, args.params, config.baseDir);
-          const ra = await guard.resolveRunnable(args);
-          const r = await runOneOff(client, ra.appId, task.command, { env, timeoutSeconds: task.timeoutSeconds });
-          const failed = r.exitCode !== 0;
-          // On failure return everything: the result lines alone would hide the error.
-          const result = runSummary(ra.appName, r, failed ? r.output : extractResult(r.output, task.resultPrefix));
-          return { ...ok(result), isError: failed };
-        }),
+      (args) => runTask(args, verified),
     );
+    if (verified) {
+      server.registerTool(
+        "run_modified_task",
+        {
+          description:
+            `Run a predefined task from the working tree even though it differs from, or is missing on, the default branch of ${config.repo}. ` +
+            `Use only after run_task refused the task for that reason. ${scope}`,
+          inputSchema: taskInput,
+        },
+        (args) => runTask(args, false),
+      );
+    }
   }
 
   if (config.allowRunCommand) {
