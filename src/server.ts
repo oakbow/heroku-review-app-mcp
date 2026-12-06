@@ -51,7 +51,7 @@ function runSummary(app: string, r: RunResult, output: string) {
 
 export function buildServer(config: Config, client: HerokuClient): McpServer {
   const guard = new ReviewAppGuard(client, config.pipeline);
-  const server = new McpServer({ name: "heroku-review-app", version: "0.2.0" });
+  const server = new McpServer({ name: "heroku-review-app", version: "0.2.1" });
   const scope = `Only review apps of the configured pipeline ('${config.pipeline}') can be targeted.`;
 
   server.registerTool(

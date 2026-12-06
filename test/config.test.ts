@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { assertPinned, buildTaskEnv, extractResult, loadConfig } from "../src/config.js";
+import { assertPinned, buildTaskEnv, extractResult, loadConfig, parseLaunchArgs } from "../src/config.js";
 
 function writeConfig(obj: unknown, extra: Record<string, string> = {}): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hram-"));
@@ -73,11 +73,26 @@ test("extractResult keeps only prefixed lines", () => {
 
 test("launch flags pin pipeline and repo; a config that disagrees is refused", () => {
   const c = loadConfig(writeConfig({ ...base, repo: "acme/app" }));
-  assertPinned(c, []);
-  assertPinned(c, ["--config", "x", "--pipeline", "acme", "--repo", "acme/app"]);
-  assert.throws(() => assertPinned(c, ["--pipeline", "other"]), /pipeline is 'acme', but the launch command pins it to 'other'/);
-  assert.throws(() => assertPinned(c, ["--repo", "mallory/app"]), /repo is 'acme\/app', but the launch command pins it to 'mallory\/app'/);
-  assert.throws(() => assertPinned(loadConfig(writeConfig(base)), ["--repo", "acme/app"]), /repo is not set/);
-  assert.throws(() => assertPinned(c, ["--repo"]), /--repo needs a value/);
-  assert.throws(() => assertPinned(c, ["--repo", "--pipeline", "acme"]), /--repo needs a value/);
+  assertPinned(c, {});
+  assertPinned(c, parseLaunchArgs(["--config", "x", "--pipeline", "acme", "--repo", "acme/app"]));
+  assertPinned(c, parseLaunchArgs(["--pipeline=acme", "--repo=acme/app"]));
+  assert.throws(() => assertPinned(c, { pipeline: "other" }), /pipeline is 'acme', but the launch command pins it to 'other'/);
+  assert.throws(() => assertPinned(c, parseLaunchArgs(["--repo=mallory/app"])), /repo is 'acme\/app', but the launch command pins it to 'mallory\/app'/);
+  assert.throws(() => assertPinned(loadConfig(writeConfig(base)), { repo: "acme/app" }), /repo is not set/);
+});
+
+test("launch arguments that would silently leave a pin off are refused", () => {
+  for (const argv of [["--repo"], ["--repo", "--pipeline", "acme"], ["--repo="], ["--pipline", "acme"], ["--repo", "a/b", "--repo", "a/b"], ["stray"]]) {
+    assert.throws(() => parseLaunchArgs(argv), /invalid launch arguments/, argv.join(" "));
+  }
+});
+
+test("scriptFile cannot reach outside the config directory through a symlink", () => {
+  const outside = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "hram-out-")), "secret");
+  fs.writeFileSync(outside, "token");
+  const file = writeConfig({ pipeline: "acme", tasks: { l: { description: "d", command: "c", scriptFile: "link.rb" }, d: { description: "d", command: "c", scriptFile: "..dots.rb" } } }, { "..dots.rb": "puts 2" });
+  fs.symlinkSync(outside, path.join(path.dirname(file), "link.rb"));
+  const c = loadConfig(file);
+  assert.throws(() => buildTaskEnv("l", c.tasks.l!, {}, c.baseDir), /must stay inside/);
+  assert.deepEqual(buildTaskEnv("d", c.tasks.d!, {}, c.baseDir), { TASK_SCRIPT: "puts 2" });
 });

@@ -12,6 +12,8 @@ export class HerokuError extends Error {
 }
 
 export const HEROKU_API = "https://api.heroku.com";
+// A stalled connection must not hang a tool call for good.
+export const HTTP_TIMEOUT_MS = 30_000;
 
 /**
  * Thin Platform API client. The token only ever travels in the Authorization
@@ -34,6 +36,7 @@ export class HerokuClient {
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
     });
     const text = await res.text();
     let json: unknown;
@@ -72,7 +75,7 @@ export class HerokuClient {
 
   /** Fetches a URL that needs no Heroku credentials (e.g. a signed logplex URL). */
   async fetchText(url: string): Promise<string> {
-    const res = await this.fetchFn(url);
+    const res = await this.fetchFn(url, { signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) });
     if (!res.ok) throw new HerokuError(`GET ${redact(url)} failed: ${res.status}`, res.status);
     return res.text();
   }

@@ -1,4 +1,4 @@
-import { FetchFn, HerokuClient } from "./heroku.js";
+import { FetchFn, HTTP_TIMEOUT_MS, HerokuClient } from "./heroku.js";
 import { ReviewAppGuard } from "./guard.js";
 
 export interface CreateInput {
@@ -24,6 +24,7 @@ async function github<T>(fetchFn: FetchFn, token: string, path: string): Promise
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "heroku-review-app-mcp",
     },
+    signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`GitHub GET ${path} failed: ${res.status}`);
   return (await res.json()) as T;
@@ -87,6 +88,7 @@ export async function sourceTarballUrl(repo: string, sha: string, githubToken: s
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "heroku-review-app-mcp",
     },
+    signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
   });
   const location = res.headers.get("location");
   if (res.status !== 302 || !location) throw new Error(`GitHub gave no source tarball for ${sha} (status ${res.status})`);
