@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { buildTaskEnv, extractResult, loadConfig } from "../src/config.js";
+import { assertPinned, buildTaskEnv, extractResult, loadConfig } from "../src/config.js";
 
 function writeConfig(obj: unknown, extra: Record<string, string> = {}): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hram-"));
@@ -69,4 +69,15 @@ test("scriptFile is read into TASK_SCRIPT and cannot leave the config directory"
 test("extractResult keeps only prefixed lines", () => {
   assert.equal(extractResult("boot noise\nRESULT={\"a\":1}\nmore noise\n", "RESULT="), '{"a":1}');
   assert.equal(extractResult("all\nof it", undefined), "all\nof it");
+});
+
+test("launch flags pin pipeline and repo; a config that disagrees is refused", () => {
+  const c = loadConfig(writeConfig({ ...base, repo: "acme/app" }));
+  assertPinned(c, []);
+  assertPinned(c, ["--config", "x", "--pipeline", "acme", "--repo", "acme/app"]);
+  assert.throws(() => assertPinned(c, ["--pipeline", "other"]), /pipeline is 'acme', but the launch command pins it to 'other'/);
+  assert.throws(() => assertPinned(c, ["--repo", "mallory/app"]), /repo is 'acme\/app', but the launch command pins it to 'mallory\/app'/);
+  assert.throws(() => assertPinned(loadConfig(writeConfig(base)), ["--repo", "acme/app"]), /repo is not set/);
+  assert.throws(() => assertPinned(c, ["--repo"]), /--repo needs a value/);
+  assert.throws(() => assertPinned(c, ["--repo", "--pipeline", "acme"]), /--repo needs a value/);
 });

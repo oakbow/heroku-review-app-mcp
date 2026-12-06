@@ -117,8 +117,11 @@ export function buildServer(config: Config, client: HerokuClient): McpServer {
         const task = config.tasks[args.task]!;
         const env = buildTaskEnv(args.task, task, args.params, config.baseDir);
         if (requireReviewed) {
+          if (!config.repo) {
+            throw new Error("not run: the config has no 'repo', so the task cannot be compared with a default branch; use run_modified_task for the working-tree version.");
+          }
           const configPath = (await repoPrefix(config.baseDir)) + config.fileName;
-          const verdict = await verifyTask(args.task, task, env.TASK_SCRIPT, { repo: config.repo!, configPath, githubToken: await githubToken() });
+          const verdict = await verifyTask(args.task, task, env.TASK_SCRIPT, { repo: config.repo, configPath, githubToken: await githubToken() });
           if (!verdict.reviewed) {
             throw new Error(`not run: ${verdict.reason}. run_task only runs tasks as they are on the default branch of ${config.repo}; use run_modified_task for the working-tree version.`);
           }
@@ -132,31 +135,31 @@ export function buildServer(config: Config, client: HerokuClient): McpServer {
       });
 
     // Task files live in the working tree, where an agent can edit them. Without
-    // this split, allowing run_task would allow arbitrary code on the dyno.
-    const verified = config.repo !== undefined;
+    // this split, allowing run_task would allow arbitrary code on the dyno. The
+    // check is unconditional: `repo` sits in the same editable file, so letting
+    // its absence disable the check would reopen the hole.
+    const upstream = config.repo ? `the default branch of ${config.repo}` : "a default branch (none is configured: set 'repo')";
     server.registerTool(
       "run_task",
       {
         description:
           `Run one of the project's predefined tasks on a review app's one-off dyno. ${scope}` +
-          (verified ? ` A task runs only if its definition and script are identical to the default branch of ${config.repo}.` : "") +
+          ` A task runs only if its definition and script are identical to ${upstream}.` +
           `\nTasks:\n${catalog}`,
         inputSchema: taskInput,
       },
-      (args) => runTask(args, verified),
+      (args) => runTask(args, true),
     );
-    if (verified) {
-      server.registerTool(
-        "run_modified_task",
-        {
-          description:
-            `Run a predefined task from the working tree even though it differs from, or is missing on, the default branch of ${config.repo}. ` +
-            `Use only after run_task refused the task for that reason. ${scope}`,
-          inputSchema: taskInput,
-        },
-        (args) => runTask(args, false),
-      );
-    }
+    server.registerTool(
+      "run_modified_task",
+      {
+        description:
+          `Run a predefined task from the working tree even though it differs from, or is missing on, ${upstream}. ` +
+          `Use only after run_task refused the task for that reason. ${scope}`,
+        inputSchema: taskInput,
+      },
+      (args) => runTask(args, false),
+    );
   }
 
   if (config.allowRunCommand) {

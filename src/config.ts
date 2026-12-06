@@ -60,6 +60,23 @@ export function loadConfig(file: string): Config {
 }
 
 /**
+ * The config file is editable by whoever can edit the working tree; the launch
+ * command is the one thing a client has to approve. `--pipeline` and `--repo`
+ * given there pin those two values: a config that disagrees stops the server.
+ */
+export function assertPinned(config: ParsedConfig, argv: string[]): void {
+  for (const key of ["pipeline", "repo"] as const) {
+    const i = argv.indexOf(`--${key}`);
+    if (i === -1) continue;
+    const pinned = argv[i + 1];
+    if (!pinned || pinned.startsWith("--")) throw new Error(`--${key} needs a value`);
+    if (config[key] !== pinned) {
+      throw new Error(`config ${key} is ${config[key] === undefined ? "not set" : `'${config[key]}'`}, but the launch command pins it to '${pinned}'`);
+    }
+  }
+}
+
+/**
  * Validates caller-supplied task parameters against the task's declaration and
  * returns the environment for the dyno. Unknown names, missing required values
  * and values that do not match the declared pattern are all rejected.

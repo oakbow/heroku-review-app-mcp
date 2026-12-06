@@ -12,7 +12,7 @@ The official Heroku MCP server can reach every app your account can, including p
 | `get_review_app` | Status of one review app (poll after creating) |
 | `get_logs` | Recent log lines |
 | `run_task` | Run a task you defined in the config on a one-off dyno |
-| `run_modified_task` | Run a task whose definition or script differs from the default branch (only with `repo`) |
+| `run_modified_task` | Run a task whose definition or script differs from the default branch |
 | `run_command` | Run an arbitrary command on a one-off dyno (off by default) |
 | `create_review_app` | Create a review app for a PR or a default-branch commit |
 | `destroy_review_app` | Delete a review app (its `pr-predestroy` script runs) |
@@ -45,11 +45,13 @@ Register it with your MCP client, pointing at a config file in your project:
   "mcpServers": {
     "heroku-review-app": {
       "command": "npx",
-      "args": ["-y", "github:oakbow/heroku-review-app-mcp#v0.2.0", "--config", ".heroku-review-app-mcp.json"]
+      "args": ["-y", "github:oakbow/heroku-review-app-mcp#v0.2.0", "--config", ".heroku-review-app-mcp.json", "--pipeline", "my-pipeline", "--repo", "my-org/my-app"]
     }
   }
 }
 ```
+
+`--pipeline` and `--repo` are optional but recommended. They pin those two values in the launch command, which is what your client asks you to approve: if the config file says anything else, the server does not start.
 
 The config path can also come from `HEROKU_REVIEW_APP_MCP_CONFIG`; the default is `.heroku-review-app-mcp.json` in the working directory.
 
@@ -85,7 +87,7 @@ The same config with its script file is in [`examples/rails`](examples/rails).
 | Key | Meaning |
 |-----|---------|
 | `pipeline` | Pipeline name or id. Required. |
-| `repo` | `owner/name` of the connected GitHub repository. Needed for `create_review_app` and for task review (below); without it neither is available. |
+| `repo` | `owner/name` of the connected GitHub repository. Needed for `create_review_app` (not offered without it) and for `run_task` (refuses every task without it). |
 | `allowRunCommand` | Offer `run_command`. Default `false`. |
 | `tasks` | Named commands for `run_task`. |
 
@@ -106,11 +108,11 @@ Tasks are how you add project-specific steps, such as preparing test data or ope
 
 The config file and the script files sit in the working tree, where the agent can edit them. If `run_task` ran whatever is there, allowing it without a prompt would allow arbitrary code on the dyno.
 
-With `repo` set, `run_task` therefore runs a task only if its definition and its script file are identical to the copies on the repository's default branch, read from GitHub at the time of the call. Anything else — an edited script, a changed command or parameter pattern, a task that exists only on a feature branch — is refused, and `run_modified_task` runs it from the working tree instead. Allow `run_task` and keep `run_modified_task` on ask: reviewed tasks run unattended, and the operator sees every run of an unreviewed one.
+`run_task` therefore runs a task only if its definition and its script file are identical to the copies on the repository's default branch, read from GitHub at the time of the call. Anything else — an edited script, a changed command or parameter pattern, a task that exists only on a feature branch — is refused, and `run_modified_task` runs it from the working tree instead. Allow `run_task` and keep `run_modified_task` on ask: reviewed tasks run unattended, and the operator sees every run of an unreviewed one.
 
-If GitHub cannot be queried, `run_task` fails; it never falls back to the working tree. The config file must be inside the git checkout of `repo`.
+If GitHub cannot be queried, or the config has no `repo`, `run_task` refuses; it never falls back to the working tree. The config file must be inside the git checkout of `repo`. The comparison is byte for byte, so a checkout that rewrites line endings will not match.
 
-Without `repo`, `run_task` runs the working-tree version unchecked and `run_modified_task` is not offered. Treat `run_task` like `run_command` in that setup.
+`pipeline` and `repo` come from the same editable config. Unless the launch command pins them with `--pipeline` and `--repo` (see Setup), someone who can edit the config and restart the server can point `repo` at another repository whose default branch holds matching files, or `pipeline` at another pipeline's review apps.
 
 ## Creating review apps
 

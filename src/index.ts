@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { herokuToken } from "./auth.js";
-import { loadConfig } from "./config.js";
+import { assertPinned, loadConfig } from "./config.js";
 import { HerokuClient } from "./heroku.js";
 import { buildServer } from "./server.js";
 
@@ -12,7 +12,9 @@ function configPath(argv: string[]): string {
 }
 
 async function main(): Promise<void> {
-  const config = loadConfig(configPath(process.argv.slice(2)));
+  const argv = process.argv.slice(2);
+  const config = loadConfig(configPath(argv));
+  assertPinned(config, argv);
   const client = new HerokuClient(await herokuToken());
   await buildServer(config, client).connect(new StdioServerTransport());
 }
