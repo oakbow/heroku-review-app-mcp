@@ -1,0 +1,95 @@
+import fs from "node:fs";
+import path from "node:path";
+import { z } from "zod";
+
+const paramSchema = z.object({
+  description: z.string().optional(),
+  required: z.boolean().default(true),
+  // Anchored regular expression the value must match in full.
+  pattern: z.string().default("^[A-Za-z0-9_.@:+/-]{1,200}$"),
+});
+
+const taskSchema = z.object({
+  description: z.string(),
+  // Runs on the review app's one-off dyno. Fixed text: parameters never enter
+  // it, they arrive as TASK_<NAME> environment variables.
+  command: z.string().min(1),
+  // Local file whose content is passed to the dyno as TASK_SCRIPT.
+  scriptFile: z.string().optional(),
+  params: z.record(z.string().regex(/^[a-z][a-z0-9_]*$/), paramSchema).default({}),
+  // When set, only output lines starting with this prefix are returned (prefix removed).
+  resultPrefix: z.string().optional(),
+  timeoutSeconds: z.number().int().positive().max(3600).default(600),
+});
+
+const configSchema = z.object({
+  pipeline: z.string().min(1),
+  // owner/name of the GitHub repository connected to the pipeline; needed for create_review_app.
+  repo: z
+    .string()
+    .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/)
+    .optional(),
+  // Off by default: run_command executes arbitrary text with the review app's credentials.
+  allowRunCommand: z.boolean().default(false),
+  tasks: z.record(z.string().regex(/^[a-z][a-z0-9_]*$/), taskSchema).default({}),
+});
+
+export type TaskConfig = z.infer<typeof taskSchema>;
+export type Config = z.infer<typeof configSchema> & { baseDir: string };
+
+export function loadConfig(file: string): Config {
+  const abs = path.resolve(file);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(fs.readFileSync(abs, "utf8"));
+  } catch (e) {
+    throw new Error(`cannot read config ${abs}: ${(e as Error).message}`);
+  }
+  const parsed = configSchema.safeParse(raw);
+  if (!parsed.success) throw new Error(`invalid config ${abs}: ${z.prettifyError(parsed.error)}`);
+  return { ...parsed.data, baseDir: path.dirname(abs) };
+}
+
+/**
+ * Validates caller-supplied task parameters against the task's declaration and
+ * returns the environment for the dyno. Unknown names, missing required values
+ * and values that do not match the declared pattern are all rejected.
+ */
+export function buildTaskEnv(name: string, task: TaskConfig, params: Record<string, string>, baseDir: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of Object.keys(params)) {
+    if (!Object.hasOwn(task.params, key)) throw new Error(`task '${name}' has no parameter '${key}'`);
+  }
+  for (const [key, spec] of Object.entries(task.params)) {
+    const value = params[key];
+    if (value === undefined || value === "") {
+      if (spec.required) throw new Error(`task '${name}' requires parameter '${key}'`);
+      continue;
+    }
+    let re: RegExp;
+    try {
+      re = new RegExp(spec.pattern);
+    } catch {
+      throw new Error(`task '${name}' parameter '${key}' has an invalid pattern`);
+    }
+    const m = re.exec(value);
+    if (!m || m[0] !== value) throw new Error(`task '${name}' parameter '${key}' does not match ${spec.pattern}`);
+    env[`TASK_${key.toUpperCase()}`] = value;
+  }
+  if (task.scriptFile) {
+    const file = path.resolve(baseDir, task.scriptFile);
+    const rel = path.relative(baseDir, file);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`task '${name}' scriptFile must stay inside the config directory`);
+    env.TASK_SCRIPT = fs.readFileSync(file, "utf8");
+  }
+  return env;
+}
+
+export function extractResult(output: string, prefix: string | undefined): string {
+  if (!prefix) return output;
+  return output
+    .split("\n")
+    .filter((line) => line.startsWith(prefix))
+    .map((line) => line.slice(prefix.length))
+    .join("\n");
+}
