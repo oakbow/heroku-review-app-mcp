@@ -110,7 +110,7 @@ A review app receives the pipeline's config vars and runs your `postdeploy` scri
 
 If GitHub cannot be queried, nothing is created. The call returns as soon as the review app is requested; poll `get_review_app` until the status is `created`.
 
-The source tarball is obtained from `kolkrabbi.heroku.com`, the service behind Heroku's GitHub integration. That endpoint is undocumented and may change. It is used because `heroku reviewapps:create` fails for branch names that contain a slash.
+The source comes from GitHub's repository tarball endpoint, which answers with a short-lived signed URL; that URL is handed to Heroku's `POST /review-apps`. The GitHub token is sent to `api.github.com` only.
 
 ## Development
 

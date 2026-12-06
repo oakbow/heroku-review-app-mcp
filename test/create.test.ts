@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createReviewApp, planCreate } from "../src/create.js";
+import { createReviewApp, planCreate, sourceTarballUrl } from "../src/create.js";
 import { ReviewAppGuard } from "../src/guard.js";
 import { API, PIPELINE_ID, baseRoutes, created, fakeClient } from "./helpers.js";
 
@@ -51,18 +51,44 @@ test("fails closed when GitHub cannot answer, and on malformed input", async () 
   await assert.rejects(planCreate({ sha: SHA }, "acme/app", "t", gh({})), /both 'sha' and 'branch'/);
 });
 
-test("posts the review app with the kolkrabbi tarball; refuses a PR that already has one", async () => {
+const TARBALL = "https://codeload.github.com/acme/app/legacy.tar.gz/" + SHA + "?token=sig";
+
+function tarball(status: number, location?: string) {
+  const seen: RequestInit[] = [];
+  const fn = (async (input: string | URL | Request, init?: RequestInit) => {
+    assert.equal(String(input), `${GH}/repos/acme/app/tarball/${SHA}`);
+    seen.push(init ?? {});
+    return new Response(null, { status, headers: location ? { location } : {} });
+  }) as typeof fetch;
+  return { fn, seen };
+}
+
+test("takes the signed tarball URL from GitHub's redirect without following it", async () => {
+  const { fn, seen } = tarball(302, TARBALL);
+  assert.equal(await sourceTarballUrl("acme/app", SHA, "t", fn), TARBALL);
+  assert.equal(seen[0]!.redirect, "manual");
+});
+
+test("refuses a missing redirect and a redirect to another host", async () => {
+  await assert.rejects(sourceTarballUrl("acme/app", SHA, "t", tarball(404).fn), /no source tarball .*status 404/);
+  await assert.rejects(sourceTarballUrl("acme/app", SHA, "t", tarball(302).fn), /no source tarball/);
+  for (const bad of ["https://evil.example/x", "http://codeload.github.com/x", "https://codeload.github.com.evil.example/x", "not a url"]) {
+    await assert.rejects(sourceTarballUrl("acme/app", SHA, "t", tarball(302, bad).fn), /unexpected host/);
+  }
+});
+
+test("posts the review app with the GitHub tarball; refuses a PR that already has one", async () => {
   const routes = {
     ...baseRoutes([]),
-    [`GET https://kolkrabbi.heroku.com/github/repos/acme/app/tarball/${SHA}`]: { json: { archive_link: "https://tar.example/x?sig=1" } },
     [`POST ${API}/review-apps`]: { json: { id: "ra-1", status: "pending" } },
   };
   const { client, calls } = fakeClient(routes);
-  const out = await createReviewApp(client, new ReviewAppGuard(client, "acme"), "acme/app", { branch: "feature/x", sha: SHA, pr: 12 });
+  const plan = { branch: "feature/x", sha: SHA, pr: 12 };
+  const out = await createReviewApp(client, new ReviewAppGuard(client, "acme"), "acme/app", plan, "t", tarball(302, TARBALL).fn);
   assert.deepEqual(out, { id: "ra-1", status: "pending" });
-  assert.deepEqual(calls.at(-1)!.body, { branch: "feature/x", pipeline: PIPELINE_ID, source_blob: { url: "https://tar.example/x?sig=1", version: SHA }, pr_number: 12 });
+  assert.deepEqual(calls.at(-1)!.body, { branch: "feature/x", pipeline: PIPELINE_ID, source_blob: { url: TARBALL, version: SHA }, pr_number: 12 });
 
   const dup = fakeClient(baseRoutes([created]));
-  await assert.rejects(createReviewApp(dup.client, new ReviewAppGuard(dup.client, "acme"), "acme/app", { branch: "feature/x", sha: SHA, pr: 12 }), /already has a review app/);
+  await assert.rejects(createReviewApp(dup.client, new ReviewAppGuard(dup.client, "acme"), "acme/app", plan, "t", tarball(302, TARBALL).fn), /already has a review app/);
   assert.ok(!dup.calls.some((c) => c.method === "POST"));
 });

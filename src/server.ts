@@ -165,8 +165,9 @@ export function buildServer(config: Config, client: HerokuClient): McpServer {
       },
       (args) =>
         safely(async () => {
-          const plan = await planCreate(args, repo, await githubToken());
-          const ra = await createReviewApp(client, guard, repo, plan);
+          const token = await githubToken();
+          const plan = await planCreate(args, repo, token);
+          const ra = await createReviewApp(client, guard, repo, plan, token);
           return ok({ requested: plan, review_app_id: ra.id, status: ra.status });
         }),
     );

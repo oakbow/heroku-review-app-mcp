@@ -74,28 +74,55 @@ export async function planCreate(input: CreateInput, repo: string, githubToken: 
 }
 
 /**
+ * GitHub answers the tarball endpoint with a redirect to a short-lived signed
+ * URL, which Heroku can fetch without credentials. The redirect is not
+ * followed: the URL is the result, and the GitHub token must not travel to it.
+ */
+export async function sourceTarballUrl(repo: string, sha: string, githubToken: string, fetchFn: FetchFn = fetch): Promise<string> {
+  const res = await fetchFn(`${GITHUB_API}/repos/${repo}/tarball/${sha}`, {
+    redirect: "manual",
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${githubToken}`,
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "heroku-review-app-mcp",
+    },
+  });
+  const location = res.headers.get("location");
+  if (res.status !== 302 || !location) throw new Error(`GitHub gave no source tarball for ${sha} (status ${res.status})`);
+  let host: string;
+  try {
+    const url = new URL(location);
+    host = url.protocol === "https:" ? url.hostname : "";
+  } catch {
+    host = "";
+  }
+  if (host !== "codeload.github.com") throw new Error("GitHub redirected the source tarball to an unexpected host");
+  return location;
+}
+
+/**
  * Requests the review app and returns immediately; builds take many minutes,
  * so callers poll get_review_app instead of holding the call open.
- *
- * The source tarball comes from kolkrabbi, Heroku's GitHub integration service.
- * That endpoint is undocumented; it is what the dashboard itself uses, and the
- * documented `heroku reviewapps:create` cannot handle branch names with a slash.
  */
-export async function createReviewApp(client: HerokuClient, guard: ReviewAppGuard, repo: string, plan: CreatePlan): Promise<{ id: string; status: string }> {
+export async function createReviewApp(
+  client: HerokuClient,
+  guard: ReviewAppGuard,
+  repo: string,
+  plan: CreatePlan,
+  githubToken: string,
+  fetchFn: FetchFn = fetch,
+): Promise<{ id: string; status: string }> {
   if (plan.pr !== null) {
     const existing = (await guard.list()).filter((ra) => ra.pr_number === plan.pr);
     if (existing.length > 0) throw new Error(`PR #${plan.pr} already has a review app (status '${existing[0]!.status}')`);
   }
   const pipeline = await guard.resolvePipelineId();
-  const tarball = await client.request<{ archive_link?: string }>(
-    "GET",
-    `https://kolkrabbi.heroku.com/github/repos/${repo}/tarball/${plan.sha}`,
-  );
-  if (!tarball?.archive_link) throw new Error(`no source tarball available for ${plan.sha}`);
+  const url = await sourceTarballUrl(repo, plan.sha, githubToken, fetchFn);
   const ra = await client.post<{ id: string; status: string }>("/review-apps", {
     branch: plan.branch,
     pipeline,
-    source_blob: { url: tarball.archive_link, version: plan.sha },
+    source_blob: { url, version: plan.sha },
     ...(plan.pr === null ? {} : { pr_number: plan.pr }),
   });
   return { id: ra.id, status: ra.status };
