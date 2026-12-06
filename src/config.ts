@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { parseArgs } from "node:util";
 import { z } from "zod";
 
 const paramSchema = z.object({
@@ -59,17 +60,45 @@ export function loadConfig(file: string): Config {
   }
 }
 
+export interface LaunchArgs {
+  config?: string;
+  pipeline?: string;
+  repo?: string;
+}
+
+/**
+ * Parses the launch command strictly. A pin that is misspelled, repeated or
+ * given without a value would otherwise be ignored and the server would start
+ * unpinned while the operator believes it is pinned, so anything unexpected
+ * stops the server.
+ */
+export function parseLaunchArgs(argv: string[]): LaunchArgs {
+  const option = { type: "string" } as const;
+  let parsed;
+  try {
+    parsed = parseArgs({ args: argv, options: { config: option, pipeline: option, repo: option }, strict: true, allowPositionals: false, tokens: true });
+  } catch (e) {
+    throw new Error(`invalid launch arguments: ${(e as Error).message}`);
+  }
+  const seen = new Set<string>();
+  for (const token of parsed.tokens) {
+    if (token.kind !== "option") continue;
+    if (seen.has(token.name)) throw new Error(`invalid launch arguments: --${token.name} is given more than once`);
+    seen.add(token.name);
+    if (!token.value) throw new Error(`invalid launch arguments: --${token.name} needs a value`);
+  }
+  return parsed.values;
+}
+
 /**
  * The config file is editable by whoever can edit the working tree; the launch
  * command is the one thing a client has to approve. `--pipeline` and `--repo`
  * given there pin those two values: a config that disagrees stops the server.
  */
-export function assertPinned(config: ParsedConfig, argv: string[]): void {
+export function assertPinned(config: ParsedConfig, args: LaunchArgs): void {
   for (const key of ["pipeline", "repo"] as const) {
-    const i = argv.indexOf(`--${key}`);
-    if (i === -1) continue;
-    const pinned = argv[i + 1];
-    if (!pinned || pinned.startsWith("--")) throw new Error(`--${key} needs a value`);
+    const pinned = args[key];
+    if (pinned === undefined) continue;
     if (config[key] !== pinned) {
       throw new Error(`config ${key} is ${config[key] === undefined ? "not set" : `'${config[key]}'`}, but the launch command pins it to '${pinned}'`);
     }
@@ -103,9 +132,22 @@ export function buildTaskEnv(name: string, task: TaskConfig, params: Record<stri
     env[`TASK_${key.toUpperCase()}`] = value;
   }
   if (task.scriptFile) {
-    const file = path.resolve(baseDir, task.scriptFile);
-    const rel = path.relative(baseDir, file);
-    if (rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`task '${name}' scriptFile must stay inside the config directory`);
+    // Resolved through symlinks: a link inside the directory must not be a way
+    // to send a file from outside it (a credentials file, say) to the dyno.
+    const outside = (from: string, to: string) => {
+      const rel = path.relative(from, to);
+      return rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+    };
+    const escapes = new Error(`task '${name}' scriptFile must stay inside the config directory`);
+    const named = path.resolve(baseDir, task.scriptFile);
+    if (outside(baseDir, named)) throw escapes;
+    let file: string;
+    try {
+      file = fs.realpathSync(named);
+    } catch {
+      throw new Error(`task '${name}' scriptFile cannot be read`);
+    }
+    if (outside(fs.realpathSync(baseDir), file)) throw escapes;
     env.TASK_SCRIPT = fs.readFileSync(file, "utf8");
   }
   return env;

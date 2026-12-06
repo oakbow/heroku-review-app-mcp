@@ -45,7 +45,7 @@ Register it with your MCP client, pointing at a config file in your project:
   "mcpServers": {
     "heroku-review-app": {
       "command": "npx",
-      "args": ["-y", "github:oakbow/heroku-review-app-mcp#v0.2.0", "--config", ".heroku-review-app-mcp.json", "--pipeline", "my-pipeline", "--repo", "my-org/my-app"]
+      "args": ["-y", "github:oakbow/heroku-review-app-mcp#v0.2.1", "--config", ".heroku-review-app-mcp.json", "--pipeline", "my-pipeline", "--repo", "my-org/my-app"]
     }
   }
 }
@@ -98,21 +98,29 @@ Task fields:
 | `description` | Shown to the agent. Required. |
 | `command` | Fixed command line run on the dyno. Parameters are never inserted into it. Required. |
 | `params` | Declared parameters. Each arrives on the dyno as `TASK_<NAME>`. A value must match `pattern` in full (default `^[A-Za-z0-9_.@:+/-]{1,200}$`); undeclared parameters are rejected. |
-| `scriptFile` | A file in your project (relative to the config file, and not outside its directory) whose content arrives as `TASK_SCRIPT`. Lets a task run code that is not deployed on the review app. |
+| `scriptFile` | A file in your project (relative to the config file, and not outside its directory, symlinks resolved) whose content arrives as `TASK_SCRIPT`. Lets a task run code that is not deployed on the review app. |
 | `resultPrefix` | If set, a successful run returns only the output lines that start with this prefix, with the prefix removed. A failed run returns all output. |
-| `timeoutSeconds` | Default 600. The dyno is stopped when it elapses. |
+| `timeoutSeconds` | Default 600. The dyno is stopped when it elapses, and also when the connection to it is lost before the command is seen to finish. |
 
 Tasks are how you add project-specific steps, such as preparing test data or opening a session for a test user, without teaching the server anything about your app.
 
 ### Reviewed and modified tasks
 
-The config file and the script files sit in the working tree, where the agent can edit them. If `run_task` ran whatever is there, allowing it without a prompt would allow arbitrary code on the dyno.
+The config file and the script files sit in the working tree, where the agent can edit them. If `run_task` ran whatever is there, allowing it without a prompt would let an edit to a local file run on the dyno.
 
-`run_task` therefore runs a task only if its definition and its script file are identical to the copies on the repository's default branch, read from GitHub at the time of the call. Anything else — an edited script, a changed command or parameter pattern, a task that exists only on a feature branch — is refused, and `run_modified_task` runs it from the working tree instead. Allow `run_task` and keep `run_modified_task` on ask: reviewed tasks run unattended, and the operator sees every run of an unreviewed one.
+`run_task` therefore runs a task only if its definition and its script file are identical to the copies on the repository's default branch, read from GitHub at the time of the call. Anything else — an edited script, a changed command or parameter pattern, a task that exists only on a feature branch — is refused, and `run_modified_task` runs it from the working tree instead. Allow `run_task` and keep `run_modified_task` on ask: reviewed tasks run unattended, and the operator sees every run of an unreviewed one. The prompt for `run_modified_task` shows the task name and parameters, not the command or the script, so read the diff of the task files before approving.
 
 If GitHub cannot be queried, or the config has no `repo`, `run_task` refuses; it never falls back to the working tree. The config file must be inside the git checkout of `repo`. The comparison is byte for byte, so a checkout that rewrites line endings will not match.
 
-`pipeline` and `repo` come from the same editable config. Unless the launch command pins them with `--pipeline` and `--repo` (see Setup), someone who can edit the config and restart the server can point `repo` at another repository whose default branch holds matching files, or `pipeline` at another pipeline's review apps.
+`pipeline` and `repo` come from the same editable config. Unless the launch command pins them with `--pipeline` and `--repo` (see Setup), someone who can edit the config and restart the server can point `repo` at another repository whose default branch holds matching files, or `pipeline` at another pipeline's review apps. Launch arguments are parsed strictly: an unknown flag, a repeated flag or a flag without a value stops the server, so a mistyped pin cannot be silently dropped. `allowRunCommand` is not pinned; keep `run_command` on ask in the client even when the config turns it off.
+
+### What the check does not cover
+
+The check covers the task's command line and script. It does not cover the application those run inside: a review app is built from its branch, so `bin/rails runner` boots that branch's code. Anyone who can push to a branch that has a review app can already run code there with the app's config vars, and can make a reviewed task, or the app's logs, carry the result back. Allowing `run_task` and `get_logs` without a prompt therefore gives an agent that can push to such a branch an unattended way to read what that code prints.
+
+Treat the config vars of your review apps as readable by whoever can push to a branch with a review app, and give review apps credentials that are safe at that level (test keys, a separate database) rather than copies of production ones. If that is not the case for your pipeline, keep `run_task` and `get_logs` on ask.
+
+Output of any task or command can contain the app's secrets if the code prints them; it is returned to the agent as is.
 
 ## Creating review apps
 

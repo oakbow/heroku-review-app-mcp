@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { HerokuClient } from "../src/heroku.js";
 import { Attach, runOneOff } from "../src/run.js";
 import { API, REVIEW_APP_ID, fakeClient } from "./helpers.js";
 
@@ -50,4 +51,41 @@ test("refuses an empty command", async () => {
   const { client, calls } = fakeClient(dynoRoute);
   await assert.rejects(runOneOff(client, REVIEW_APP_ID, "  ", {}, emits()), /empty/);
   assert.equal(calls.length, 0);
+});
+
+const stopRoute = { [`POST ${API}/apps/${REVIEW_APP_ID}/dynos/run.1/actions/stop`]: { json: {} } };
+const stopped = (calls: { url: string }[]) => calls.some((c) => c.url.endsWith("/dynos/run.1/actions/stop"));
+
+test("stops the dyno and names it when the attach stream fails", async () => {
+  const { client, calls } = fakeClient({ ...dynoRoute, ...stopRoute });
+  const broken: Attach = async () => {
+    throw new Error("ECONNRESET");
+  };
+  await assert.rejects(runOneOff(client, REVIEW_APP_ID, "x", {}, broken), /lost the connection to dyno run\.1 .*ECONNRESET/);
+  assert.ok(stopped(calls));
+});
+
+test("stops the dyno when the stream closes before the exit marker", async () => {
+  const { client, calls } = fakeClient({ ...dynoRoute, ...stopRoute });
+  const r = await runOneOff(client, REVIEW_APP_ID, "x", {}, emits("partial"));
+  assert.equal(r.exitCode, null);
+  assert.ok(stopped(calls));
+});
+
+test("does not stop a dyno whose command finished", async () => {
+  const { client, calls } = fakeClient(dynoRoute);
+  await runOneOff(client, REVIEW_APP_ID, "x", {}, emits(`${MARK}1`));
+  assert.ok(!stopped(calls));
+});
+
+test("every Heroku request carries a timeout signal", async () => {
+  const signals: unknown[] = [];
+  const fetchFn = (async (_url: string | URL | Request, init?: RequestInit) => {
+    signals.push(init?.signal);
+    return new Response("{}");
+  }) as typeof fetch;
+  const client = new HerokuClient("t", fetchFn);
+  await client.get("/x");
+  await client.fetchText("https://logs.example/x");
+  assert.ok(signals.length === 2 && signals.every((s) => s instanceof AbortSignal));
 });

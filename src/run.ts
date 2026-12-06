@@ -58,6 +58,7 @@ export async function runOneOff(
     controller.abort();
   }, timeoutSeconds * 1000);
 
+  const stop = () => client.post(`/apps/${appId}/dynos/${encodeURIComponent(dyno.name)}/actions/stop`, {}).catch(() => undefined);
   try {
     await attach(
       dyno.attach_url,
@@ -72,12 +73,12 @@ export async function runOneOff(
       },
       controller.signal,
     );
+  } catch (e) {
+    // The stream is gone but the command may still be running with the app's credentials.
+    await stop();
+    throw new Error(`lost the connection to dyno ${dyno.name} (stop requested): ${(e as Error).message}`);
   } finally {
     clearTimeout(timer);
-  }
-
-  if (timedOut) {
-    await client.post(`/apps/${appId}/dynos/${encodeURIComponent(dyno.name)}/actions/stop`, {}).catch(() => undefined);
   }
 
   let output = Buffer.concat(chunks).toString("utf8").replace(/\r\n/g, "\n");
@@ -88,6 +89,9 @@ export async function runOneOff(
     exitCode = Number.isNaN(code) ? null : code;
     output = output.slice(0, at);
   }
+  // No exit marker means the command was not seen to finish: timed out, or the
+  // stream closed early. Either way do not leave it running.
+  if (exitCode === null) await stop();
   return { dyno: dyno.name, exitCode, output, truncated, timedOut };
 }
 
@@ -112,7 +116,9 @@ export const attachRendezvous: Attach = (attachUrl, onData, signal) =>
     };
     const onAbort = () => finish();
     signal.addEventListener("abort", onAbort);
-    socket.setTimeout(20 * 60 * 1000, () => finish(new Error("rendezvous connection idle for too long")));
+    // No idle timeout: a task may be silent for as long as its own timeout allows,
+    // and the caller's signal ends the wait. Keep-alive surfaces a dead peer.
+    socket.setKeepAlive(true, 60_000);
     socket.on("secureConnect", () => socket.write(`${url.pathname.slice(1)}\r\n`));
     socket.on("data", (chunk: Buffer) => {
       if (!greeted) {

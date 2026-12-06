@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import path from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { TaskConfig, parseConfig } from "./config.js";
-import { FetchFn } from "./heroku.js";
+import { FetchFn, HTTP_TIMEOUT_MS } from "./heroku.js";
 
 const execFileAsync = promisify(execFile);
 const GITHUB_API = "https://api.github.com";
@@ -37,6 +37,7 @@ async function defaultBranchFile(src: TrustSource, filePath: string): Promise<st
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "heroku-review-app-mcp",
     },
+    signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
   });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`GitHub GET contents/${filePath} failed: ${res.status}`);
